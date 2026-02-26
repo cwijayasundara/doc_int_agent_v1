@@ -1,0 +1,109 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    @apply bg-gray-50 text-gray-900 antialiased;
+  }
+}
+
+@layer components {
+  .confidence-high {
+    @apply bg-green-100 text-green-800 border-green-300;
+  }
+  .confidence-medium {
+    @apply bg-yellow-100 text-yellow-800 border-yellow-300;
+  }
+  .confidence-low {
+    @apply bg-red-100 text-red-800 border-red-300;
+  }
+
+  .confidence-bar-high {
+    @apply bg-green-500;
+  }
+  .confidence-bar-medium {
+    @apply bg-yellow-500;
+  }
+  .confidence-bar-low {
+    @apply bg-red-500;
+  }
+}
+
+/* TipTap Editor Styles */
+.tiptap {
+  @apply outline-none;
+}
+
+.tiptap h1 {
+  @apply text-2xl font-bold mb-4;
+}
+
+.tiptap h2 {
+  @apply text-xl font-semibold mb-3;
+}
+
+.tiptap h3 {
+  @apply text-lg font-medium mb-2;
+}
+
+.tiptap p {
+  @apply mb-2 leading-relaxed;
+}
+
+.tiptap ul {
+  @apply list-disc pl-6 mb-3;
+}
+
+.tiptap ol {
+  @apply list-decimal pl-6 mb-3;
+}
+
+.tiptap li {
+  @apply mb-1;
+}
+
+.tiptap table {
+  @apply w-full border-collapse border border-gray-300 mb-4;
+}
+
+.tiptap th {
+  @apply bg-gray-100 border border-gray-300 px-3 py-2 text-left font-semibold text-sm;
+}
+
+.tiptap td {
+  @apply border border-gray-300 px-3 py-2 text-sm;
+}
+
+.tiptap mark {
+  @apply bg-yellow-200;
+}
+
+.tiptap blockquote {
+  @apply border-l-4 border-gray-300 pl-4 italic text-gray-600 mb-3;
+}
+
+.tiptap code {
+  @apply bg-gray-100 px-1 py-0.5 rounded text-sm font-mono;
+}
+
+.tiptap pre {
+  @apply bg-gray-900 text-gray-100 p-4 rounded mb-3 overflow-x-auto;
+}
+
+.tiptap pre code {
+  @apply bg-transparent p-0 text-inherit;
+}
+
+.tiptap hr {
+  @apply border-gray-300 my-4;
+}
+
+/* Low confidence section highlight */
+.low-confidence-section {
+  @apply bg-yellow-50 border-l-4 border-yellow-400 pl-3;
+}
+
+.medium-confidence-section {
+  @apply bg-orange-50 border-l-4 border-orange-300 pl-3;
+}
