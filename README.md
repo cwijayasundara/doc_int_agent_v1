@@ -96,6 +96,177 @@ The platform classifies documents into 13 Private Equity document types:
 | WIRE_INSTRUCTIONS | Wire transfer instructions | — |
 | OTHER | Unclassified documents | — |
 
+### Classification & Extraction Design
+
+The platform uses a two-stage LLM pipeline: first classify the document type, then extract structured fields using a type-specific Pydantic schema.
+
+#### Classification Architecture
+
+```mermaid
+flowchart TD
+    subgraph Input["Input"]
+        Content["Document content\n(from ParsingResult.active_content)"]
+    end
+
+    subgraph Rules["PE_CLASSIFICATION_RULES (12 rules)"]
+        R1["k1_tax: Schedule K-1 tax forms\nkeywords: schedule k-1, partner's share, form 1065..."]
+        R2["capital_call: Capital call notices\nkeywords: capital call, drawdown notice, wire instructions..."]
+        R3["distribution_notice: Distribution notices\nkeywords: distribution, return of capital, net distribution..."]
+        R4["...9 more rules (quarterly_report, financial_statement,\nsubscription_agreement, side_letter, ppm, lpa,\ninvestor_letter, nav_statement, wire_instructions)"]
+    end
+
+    subgraph Service["ClassificationService"]
+        Build["_build_classification_prompt()\n• System: 'You are a PE document classifier'\n• Document Types: rules with descriptions + keywords\n• Content: first 4000 chars of document"]
+        LLM["llm.with_structured_output(_ClassificationOutput)\n.ainvoke(prompt)"]
+        Output["_ClassificationOutput (Pydantic):\n• document_type: str\n• confidence: float (0.0-1.0)\n• reasoning: str"]
+    end
+
+    subgraph Result["Classification Result"]
+        CR["Classification model:\n• document_type\n• confidence\n• reasoning"]
+    end
+
+    Content --> Build
+    Rules --> Build
+    Build --> LLM
+    LLM --> Output
+    Output --> CR
+```
+
+**Key design decisions:**
+
+- **Keyword-assisted LLM classification**: Each `ClassificationRule` carries keywords (5-7 per type) that are included in the prompt as hints, improving accuracy without hard-coding a rule engine
+- **Structured output enforcement**: `with_structured_output(_ClassificationOutput)` forces the LLM to return a valid Pydantic model — no parsing of free-text responses needed
+- **Content truncation**: Only the first 4000 characters are sent to the LLM to keep classification fast and cost-effective while providing enough context
+- **Pluggable rules**: The `classify()` method accepts optional custom rules, defaulting to `PE_CLASSIFICATION_RULES` — enabling future domain extension without modifying the service
+
+#### ClassificationRule Model
+
+```python
+# core/interfaces.py
+class ClassificationRule(BaseModel):
+    label: str            # e.g., "k1_tax"
+    description: str      # e.g., "Schedule K-1 tax forms from partnerships..."
+    keywords: List[str]   # e.g., ["schedule k-1", "partner's share", "form 1065"]
+```
+
+All 12 PE rules are defined in `core/pe_models.py` as `PE_CLASSIFICATION_RULES`. Each rule maps a `PEDocumentType` enum value to its natural-language description and domain keywords.
+
+#### LLM Prompt Construction
+
+The prompt sent to the LLM follows this structure:
+
+```
+You are a Private Equity document classifier. Classify the following
+document into one of the given types.
+
+## Document Types
+- k1_tax: Schedule K-1 tax forms from partnerships, showing partner's
+  share of income, deductions, and credits (keywords: schedule k-1,
+  k-1, partner's share, form 1065, tax year, ...)
+- capital_call: Capital call notices requesting investors to fund
+  committed capital (keywords: capital call, drawdown notice, ...)
+  [... 10 more types ...]
+
+## Document Content (first 4000 chars)
+[truncated document text]
+
+Respond with the document_type, a confidence score (0-1), and brief
+reasoning.
+```
+
+#### Extraction Pipeline (Post-Classification)
+
+Once a document is classified, the `ExtractionService` looks up the corresponding Pydantic schema from `PE_SCHEMA_REGISTRY` and uses the same `with_structured_output()` pattern:
+
+```mermaid
+flowchart TD
+    subgraph ClassifyResult["Classification Result"]
+        DocType["document_type = 'k1_tax'"]
+    end
+
+    subgraph Registry["PE_SCHEMA_REGISTRY (6 schemas)"]
+        direction LR
+        M1["k1_tax → K1TaxSchema\n(16 fields: tax_year, income types, capital accounts)"]
+        M2["capital_call → CapitalCallSchema\n(14 fields: fund, dates, amounts, wire info)"]
+        M3["distribution_notice → DistributionNoticeSchema\n(14 fields: types, amounts, withholding)"]
+        M4["quarterly_report → QuarterlyReportSchema\n(15 fields: NAV, IRR, TVPI, portfolio)"]
+        M5["financial_statement → FinancialStatementSchema\n(16 fields: assets, liabilities, audit)"]
+        M6["subscription_agreement → SubscriptionAgreementSchema\n(14 fields: investor, commitment, accreditation)"]
+    end
+
+    subgraph Extract["ExtractionService.auto_extract()"]
+        Lookup["PE_SCHEMA_REGISTRY.get(doc_type)"]
+        Prompt["Build prompt:\n'Extract structured data from PE document'\n+ full document content"]
+        LLM2["llm.with_structured_output(schema)\n.ainvoke(prompt)"]
+        Dump["result.model_dump() → dict of fields"]
+    end
+
+    subgraph Output["ExtractionResult"]
+        ER["fields: dict\nraw_fields: dict\nschema_name: str"]
+    end
+
+    DocType --> Lookup
+    Registry --> Lookup
+    Lookup --> Prompt
+    Prompt --> LLM2
+    LLM2 --> Dump
+    Dump --> Output
+```
+
+**Schema coverage:** 6 of the 13 document types have extraction schemas. The remaining 7 (side_letter, ppm, lpa, investor_letter, nav_statement, wire_instructions, other) raise `ValueError` if extraction is attempted — the pipeline logs a warning and skips extraction for these types.
+
+#### Example: K1 Tax Extraction Schema
+
+```python
+class K1TaxSchema(BaseModel):
+    tax_year: Optional[str] = None
+    partnership_name: Optional[str] = None
+    partnership_ein: Optional[str] = None
+    partner_name: Optional[str] = None
+    partner_tin: Optional[str] = None
+    partner_type: Optional[str] = None
+    ordinary_business_income: Optional[float] = None
+    net_rental_income: Optional[float] = None
+    interest_income: Optional[float] = None
+    dividends: Optional[float] = None
+    royalties: Optional[float] = None
+    net_short_term_capital_gain: Optional[float] = None
+    net_long_term_capital_gain: Optional[float] = None
+    net_section_1231_gain: Optional[float] = None
+    other_income: Optional[float] = None
+    guaranteed_payments: Optional[float] = None
+    distributions: Optional[float] = None
+    partner_capital_account_beginning: Optional[float] = None
+    partner_capital_account_ending: Optional[float] = None
+    partner_share_of_liabilities: Optional[float] = None
+```
+
+All fields are `Optional` — the LLM returns `null` for fields it cannot find in the document, avoiding hallucination of values.
+
+#### End-to-End Classification + Extraction Flow
+
+```mermaid
+flowchart TD
+    A["Document approved\n(auto or manual)"] --> B["PipelineService.process_approved_document()"]
+    B --> C["content = parsing_result.active_content"]
+    C --> D["ClassificationService.classify(content)"]
+    D --> E{"Classification\nconfidence >= 0.5?"}
+    E -->|YES| F["doc_type = result.document_type"]
+    E -->|NO| G["doc_type = 'other'\n(low confidence fallback)"]
+    F --> H{"PE_SCHEMA_REGISTRY\nhas schema for doc_type?"}
+    G --> H
+    H -->|YES| I["ExtractionService.auto_extract(content, doc_type)\n→ ExtractionResult with structured fields"]
+    H -->|NO| J["Skip extraction\n(log warning, no schema for type)"]
+    I --> K["Continue to chunking + vectorization"]
+    J --> K
+```
+
+This two-stage design ensures:
+1. **Classification is always attempted** for every approved document
+2. **Extraction is schema-driven** — only runs when a Pydantic schema is registered for the classified type
+3. **Graceful degradation** — unrecognized document types still proceed through chunking and vectorization, just without structured extraction
+4. **Corrected content flows through** — both classification and extraction operate on `active_content`, incorporating any human corrections from the review workflow
+
 ---
 
 ## Self-Evolving Retrieval Agent
